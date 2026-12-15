@@ -11,10 +11,11 @@ import mailer
 load_dotenv()
 
 MIN_IMPACT = int(os.getenv("MIN_IMPACT", "6"))
-ALERT_SCORE = float(os.getenv("ALERT_SCORE", "7"))
-HIGH_IMPACT = int(os.getenv("HIGH_IMPACT", "9"))
+HIGH_IMPACT = int(os.getenv("HIGH_IMPACT", "8"))
 BATCH_SIZE = 25
 MAX_DAYS = 7
+# actions logs of a public repo can be read by anyone, so names are printed only on own machine
+SHOW_NAMES = os.getenv("GITHUB_ACTIONS") != "true"
 
 
 def days_to_fetch(con):
@@ -80,7 +81,10 @@ def process_headline(con, holdings, n, s, alerts, stats, mock):
         # weight relative to an equal-weight portfolio, so 1.0 means average size
         m["score"] = m["impact"] * m["weight"] * len(holdings)
         total += m["score"]
-        if m["score"] >= ALERT_SCORE or m["impact"] >= HIGH_IMPACT:
+        # very important news always alerts, one level below only for average or bigger holdings
+        if m["impact"] >= HIGH_IMPACT:
+            send = True
+        elif m["impact"] == HIGH_IMPACT - 1 and m["weight"] * len(holdings) >= 1:
             send = True
         stocks.append(m)
     stocks.sort(key=lambda m: m["score"], reverse=True)
@@ -155,7 +159,10 @@ def run(mock=False, sample=None, dry=False):
                 a = process_headline(con, holdings, n, s, alerts, stats, mock)
             except Exception as e:
                 # not marked seen, so the next run tries it again
-                print("  failed:", n["title"], "-", type(e).__name__, e)
+                if SHOW_NAMES:
+                    print("  failed:", n["title"], "-", type(e).__name__, e)
+                else:
+                    print("  failed:", type(e).__name__, e)
                 stats["failed"] += 1
                 continue
             if a is not None:
@@ -176,6 +183,8 @@ def run(mock=False, sample=None, dry=False):
           "| failed:", stats["failed"], "| feeds failed:", feeds_failed, "| alerts:", len(alerts))
 
     for a in alerts:
+        if not SHOW_NAMES:
+            break
         names = []
         for m in a["stocks"]:
             names.append(m["symbol"] + " " + str(m["impact"]) + "/10")

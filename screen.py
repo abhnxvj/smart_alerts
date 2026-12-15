@@ -1,6 +1,17 @@
 import os
 import json
 
+IMPACT_RULES = """  0-3 = noise: daily price moves, listicles, stock tips, opinions, previews, explainers, a single broker target
+  4-5 = routine: product launches, launch dates, new models, monthly sales numbers, price hikes of a few percent,
+        small orders, bond or FD rate changes, branch openings, awards, interviews, executive comments,
+        forecasts, regular economic data close to expectations
+  6 = useful: medium orders, a new plant, a clear trend change in sales, economic data far from expectations
+  7 = important: results clearly above or below estimates, a large order, a credit rating change, an RBI rate change
+  8 = very important: big results surprise, guidance change, large acquisition, regulatory action against the company
+  9-10 = major: fraud, ban, merger, sudden exit of a key leader, policy shock
+  Most headlines are 5 or below. Give 8 or more only when the event has already happened and the headline gives a
+  concrete fact. If you are unsure between two numbers, give the lower one."""
+
 SCREEN_PROMPT = """You screen stock market news for an Indian retail investor.
 Portfolio holdings:
 {portfolio}
@@ -11,11 +22,7 @@ For each headline decide:
 - relevant: is it actually about one of these holdings, or is it economy, policy or sector news that clearly
   affects at least one of them? Passing mentions and market wraps are not relevant.
 - impact: 0-10, how much it can change the fundamentals or stock price of the most affected holding
-  0-3 = noise (daily price moves, listicles, a single broker target, previews and opinions, repeated old news)
-  4-6 = worth knowing (small orders, minor management changes, routine economic data)
-  7-8 = likely to move the stock (quarterly results surprise, big order win/loss, rating change, regulatory action,
-        rate change, trade deal)
-  9-10 = major (fraud, large M&A, guidance cut, ban, key leader exit, surprise policy shock)
+{rules}
 - type: one of earnings, deal, regulatory, legal, management, product, macro, other
 
 Headlines:
@@ -38,6 +45,10 @@ Tasks:
 1. If the headline is about the same announcement, plan, deal, decision or issue as a tracked event (even with
    different wording or numbers), set event_id to that id. Otherwise set event_id to null.
    Similar events at different companies (like two companies' results) are different events.
+   These are also the SAME event:
+   - one company's sales, dispatch or production numbers for the same month, or results for the same quarter
+   - the same data release or policy decision (like this month's inflation) in different words
+   - several banks or NBFCs changing deposit rates in the same week
 2. material_change = true only if the headline adds a NEW fact:
    a new number, decision, order, deal, party, reversal or escalation.
    NOT material: the same announcement reported by another outlet, explainers ("what it means"),
@@ -64,7 +75,8 @@ An event about one company usually affects only that company. Return an empty li
 For each holding:
 - symbol: exactly as written above
 - impact: 0-10, how much the event can change this company's fundamentals or stock price
-  0-3 = negligible, 4-6 = worth knowing, 7-8 = likely to move the stock, 9-10 = major
+{rules}
+  Score the effect on this company, not how big the news is for the country.
 - direction: positive, negative, mixed or unclear
 - why_it_matters: one short sentence on why this matters for someone holding it. No buy/sell advice.
 
@@ -107,7 +119,7 @@ def screen_openai(holdings, news):
         n = news[i]
         lines += str(i) + ". [" + ", ".join(n["symbols"]) + "] " + n["title"] + " (" + n["source"] + ")\n"
 
-    prompt = SCREEN_PROMPT.format(portfolio=portfolio_lines(holdings), lines=lines)
+    prompt = SCREEN_PROMPT.format(rules=IMPACT_RULES, portfolio=portfolio_lines(holdings), lines=lines)
     data = ask_openai(os.getenv("SCREEN_MODEL", "gpt-4o-mini"), prompt)
     return data["items"]
 
@@ -138,7 +150,7 @@ def map_impact(holdings, n, r, mock=False):
     if mock:
         stocks = map_mock(n)
     else:
-        prompt = IMPACT_PROMPT.format(summary=r["summary"], what_changed=r["what_changed"],
+        prompt = IMPACT_PROMPT.format(rules=IMPACT_RULES, summary=r["summary"], what_changed=r["what_changed"],
                                       portfolio=portfolio_lines(holdings))
         stocks = ask_openai(os.getenv("EXPLAIN_MODEL", "gpt-4o"), prompt)["stocks"]
 

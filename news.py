@@ -98,7 +98,8 @@ def fetch_news(h, days=1):
     for q in queries:
         entries = get_feed(q)
         if entries is None:
-            print("  feed failed:", h["symbol"], "-", q)
+            if os.getenv("GITHUB_ACTIONS") != "true":
+                print("  feed failed:", h["symbol"], "-", q)
             failed += 1
             continue
         for e in entries:

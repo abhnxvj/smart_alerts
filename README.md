@@ -19,7 +19,7 @@ Step 2: gpt-4o compares it with events already tracked
 Step 3: gpt-4o maps the event to holdings -> which stocks, impact and direction for each
         |
 Portfolio weighting: score = impact x (weight / equal weight), for each stock
-        |  (alert if any stock has score >= ALERT_SCORE, or impact >= HIGH_IMPACT)
+        |  (alert if impact >= HIGH_IMPACT, or one below it on an average or bigger holding)
 Email digest (Gmail), one card per event, highest total score first
 ```
 
@@ -78,12 +78,13 @@ On Windows, use Task Scheduler to run `python main.py` in this folder.
 | Setting | Default | Meaning |
 |---|---|---|
 | MIN_IMPACT | 6 | Headlines below this impact never reach step 2, and stocks below it are left out of the email |
-| ALERT_SCORE | 7 | Minimum weighted score to send an alert |
-| HIGH_IMPACT | 9 | Impact at or above this always alerts, even for small holdings |
+| HIGH_IMPACT | 8 | Impact at or above this always alerts, even for small holdings. One below it alerts only if the holding is average size or bigger |
 | SCREEN_MODEL | gpt-4o-mini | Screening model (step 1) |
 | EXPLAIN_MODEL | gpt-4o | Event tracking and impact mapping model (steps 2 and 3) |
 
-The weighted score is impact x (weight / equal weight). With 30 holdings, equal weight is about 3.3%. So an impact-7 story on a 5% holding scores 10.5 and alerts, while an impact-7 story on a 2% holding scores 4.2 and does not. Raise `ALERT_SCORE` if you get too many emails.
+The score, impact x (weight / equal weight), only decides the order in the email. With 12 holdings, equal weight is about 8.3%. So an impact-7 story alerts for a 10% holding but not for a 2% one, and an impact-8 story alerts for both. Raise `HIGH_IMPACT` if you get too many emails.
+
+In GitHub Actions the log shows only counts, not stock names, because logs of a public repo can be read by anyone.
 
 ## Files
 
