@@ -1,10 +1,42 @@
 import os
 import smtplib
+from datetime import datetime, timedelta, timezone
 from html import escape
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
 COLORS = {"positive": "#1e8e3e", "negative": "#d93025", "mixed": "#e37400", "unclear": "#5f6368"}
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def market_minutes(start, end):
+    # minutes NSE was open between two times, holidays are not known here
+    total = 0
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    while day <= end:
+        if day.weekday() < 5:
+            a = max(start, day + timedelta(hours=9, minutes=15))
+            b = min(end, day + timedelta(hours=15, minutes=30))
+            if b > a:
+                total += int((b - a).total_seconds() / 60)
+        day += timedelta(days=1)
+    return total
+
+
+def time_text(t, now=None):
+    if not t:
+        return ""
+    if now is None:
+        now = datetime.now(IST)
+    d = datetime.fromtimestamp(t, IST)
+    res = "News time: " + d.strftime("%a %d %b %Y, %I:%M %p") + " IST. "
+    m = market_minutes(d, now)
+    if m == 0:
+        res += "Market has not opened since then, so the price has not reacted yet."
+    else:
+        res += "Market has been open for " + str(m // 60) + "h " + str(m % 60) + "m since then, so the price may have already adjusted."
+    return res
 
 
 def build_html(alerts):
@@ -15,8 +47,13 @@ def build_html(alerts):
     for a in alerts:
         color = COLORS.get(a["stocks"][0]["direction"], "#5f6368")
         html += '<div style="border-left:4px solid ' + color + ';padding:8px 12px;margin:14px 0;background:#f8f9fa">'
-        for u in a["updates"]:
-            html += '<p style="margin:6px 0"><b>' + escape(u) + '</b></p>'
+        times = a.get("times", [0] * len(a["updates"]))
+        for i in range(len(a["updates"])):
+            html += '<p style="margin:6px 0"><b>' + escape(a["updates"][i]) + '</b>'
+            when = time_text(times[i])
+            if when != "":
+                html += '<br><span style="color:#5f6368;font-size:13px">' + when + '</span>'
+            html += '</p>'
         for m in a["stocks"]:
             color = COLORS.get(m["direction"], "#5f6368")
             html += '<p style="margin:8px 0"><b>' + escape(m["symbol"]) + '</b> &middot; ' + str(round(m["weight"] * 100)) + '% of portfolio'

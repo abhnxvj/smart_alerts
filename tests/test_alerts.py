@@ -2,9 +2,11 @@ import json
 import os
 import sqlite3
 import time
+from datetime import datetime
 
 import pytest
 
+import mailer
 import main
 import news
 import screen
@@ -212,3 +214,66 @@ def test_no_stock_names_in_actions_log(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "alerts: 1" in out
     assert "BIG" not in out
+
+
+# 11 Dec 2026 is a Friday
+@pytest.mark.parametrize("news_time, now, minutes", [
+    ("2026-12-14 16:16", "2026-12-14 18:00", 0),
+    ("2026-12-14 16:16", "2026-12-15 09:00", 0),
+    ("2026-12-14 16:16", "2026-12-15 10:00", 45),
+    ("2026-12-14 10:00", "2026-12-14 12:30", 150),
+    ("2026-12-14 08:00", "2026-12-14 18:00", 375),
+    ("2026-12-11 16:00", "2026-12-14 09:00", 0),
+    ("2026-12-11 15:00", "2026-12-14 09:45", 60),
+])
+def test_market_minutes(news_time, now, minutes):
+    a = datetime.strptime(news_time, "%Y-%m-%d %H:%M").replace(tzinfo=mailer.IST)
+    b = datetime.strptime(now, "%Y-%m-%d %H:%M").replace(tzinfo=mailer.IST)
+    assert mailer.market_minutes(a, b) == minutes
+
+
+def test_time_text():
+    now = datetime(2026, 12, 15, 10, 0, tzinfo=mailer.IST)
+    t = datetime(2026, 12, 14, 16, 16, tzinfo=mailer.IST).timestamp()
+    s = mailer.time_text(t, now)
+    assert "Mon 14 Dec 2026, 04:16 PM IST" in s
+    assert "0h 45m" in s
+    assert mailer.time_text(0) == ""
+
+
+def test_each_update_has_its_time(monkeypatch):
+    times = {"deal one": 1797000000, "deal two": 1797003600}
+
+    def fake_fetch(h, days):
+        res = []
+        if h["symbol"] == "BIG":
+            for t in times:
+                res.append({"id": t, "symbol": "BIG", "title": t, "source": "x", "link": "", "time": times[t]})
+        return res, 0
+
+    old_track = screen.identify_event
+
+    def track(n, events, typ, mock):
+        if len(events) > 0:
+            reply["event_id"] = events[0]["id"]
+        return old_track(n, events, typ, mock)
+
+    monkeypatch.setattr(news, "fetch_news", fake_fetch)
+    monkeypatch.setattr(screen, "identify_event", track)
+    main.run()
+    assert sent[0][0]["times"] == [1797000000, 1797003600]
+    assert mailer.build_html(sent[0]).count("News time:") == 2
+
+
+def test_old_pending_alert_without_times():
+    stock = {"symbol": "BIG", "impact": 8, "direction": "positive", "why_it_matters": "x", "weight": 0.6, "score": 14}
+    old = {"event_id": 1, "score": 14, "stocks": [stock], "title": "t", "source": "x", "link": "",
+           "what_changed": "a", "updates": ["a"], "summary": "s"}
+    assert "News time" not in mailer.build_html([old])
+    new = dict(old)
+    new["updates"] = ["b"]
+    new["times"] = [1797000000]
+    alerts = [old]
+    main.add_alert(alerts, new)
+    assert alerts[0]["times"] == [0, 1797000000]
+    assert mailer.build_html(alerts).count("News time:") == 1

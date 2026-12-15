@@ -120,7 +120,8 @@ def process_headline(con, holdings, n, s, alerts, stats, mock):
     return {
         "event_id": event_id, "score": total, "stocks": stocks,
         "title": n["title"], "source": n["source"], "link": n["link"],
-        "what_changed": r["what_changed"], "updates": [r["what_changed"]], "summary": r["summary"],
+        "what_changed": r["what_changed"], "updates": [r["what_changed"]],
+        "times": [n.get("time", 0)], "summary": r["summary"],
     }
 
 
@@ -140,6 +141,8 @@ def add_alert(alerts, a):
         for m in a["stocks"]:
             a["score"] += m["score"]
         a["updates"] = old["updates"] + a["updates"]
+        # alerts saved by an older version have no times
+        a["times"] = old.get("times", [0] * len(old["updates"])) + a["times"]
         alerts.remove(old)
         break
     alerts.append(a)

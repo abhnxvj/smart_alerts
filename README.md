@@ -25,6 +25,8 @@ Email digest (Gmail), one card per event, highest total score first
 
 Events and stocks are many-to-many. "RBI cuts repo rate by 50 bps" is stored once in `events`, and `event_stocks` has one row for each holding it affects, with its own impact and direction. An `alerts.db` from the older version is converted automatically on the first run.
 
+Every update in the email shows the date and time of its news in IST, and how long the NSE has been open since then (Mon-Fri, 9:15 to 15:30). So for inflation data, an RBI decision or the budget you can see whether the market has had time to react.
+
 Two models because most headlines are noise. A small, cheap model screens all of them in batches, and the stronger model only sees the few that survive. Step 2 is what stops "Reliance stake buy: what we know" from alerting you again after you already got "Reliance to acquire stake for Rs 2,000 crore", while still alerting on "Reliance raises stake buy to Rs 3,500 crore".
 
 Each run goes back to the last run that had no failures (up to 7 days), so weekend news is picked up on Monday. If a news feed fails 3 times, the rest of the run continues and the next run covers it again.
@@ -110,5 +112,7 @@ In GitHub Actions the log shows only counts, not stock names, because logs of a 
 
 - Google News RSS gives headlines only, not full articles, so the models judge from the headline.
 - The first run sees a day of backlog. Every new headline is processed in the same run, so the first run is slower and costs more.
+- The time shown is when the headline was published, not the official release time. It is usually a few minutes after the announcement, but can be later if the alert came from a follow-up article.
+- Market open time does not know about NSE holidays, and it does not check the actual price move. Markets can also price in expected news before the announcement.
 - Impact scores come from the model, not from price data. They can be checked later by comparing alerts with next-day price moves.
 - Not investment advice. Alerts never say buy or sell.
