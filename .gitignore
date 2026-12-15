@@ -1,5 +1,7 @@
 .env
 alerts.db
+dry_run.db
 __pycache__/
+.pytest_cache/
 last_alert.html
 my_portfolio.csv

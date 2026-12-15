@@ -5,6 +5,11 @@ on:
     - cron: "30 3-12 * * 1-5"   # every hour, 9:00 to 18:00 IST, Mon-Fri
   workflow_dispatch:
 
+# one run at a time, a second one waits and then uses the updated alerts.db
+concurrency:
+  group: smart-alerts
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest

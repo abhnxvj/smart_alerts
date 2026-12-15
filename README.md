@@ -54,9 +54,20 @@ python main.py --mock --dry-run sample_news.json            # offline test, no A
 python main.py --mock --dry-run sample_news_followup.json   # run after the one above to see event tracking
 ```
 
+A dry run works on a copy of `alerts.db` called `dry_run.db`, so it never marks news as seen for the real run. To start the sample test again from zero, delete `dry_run.db`.
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+They use fake model replies and a fake mailer, so no API keys are needed and no email is sent.
+
 ## Deploy (GitHub Actions, free)
 
-The repo has a workflow in `.github/workflows/alerts.yml` that runs every hour from 9:00 to 18:00 IST, Monday to Friday. No server needed. `alerts.db` is carried between runs with the Actions cache, so old headlines are not sent again.
+The repo has a workflow in `.github/workflows/alerts.yml` that runs every hour from 9:00 to 18:00 IST, Monday to Friday. No server needed. `alerts.db` is carried between runs with the Actions cache, so old headlines are not sent again. Only one run happens at a time, so a manual run and a scheduled run cannot send the same alert twice.
 
 1. Repo > Settings > Secrets and variables > Actions > New repository secret. Add:
    `OPENAI_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ALERT_TO`
@@ -93,6 +104,7 @@ In GitHub Actions the log shows only counts, not stock names, because logs of a 
 - `screen.py` has the model prompts, plus offline mock versions for testing
 - `store.py` keeps seen headlines, tracked events, event-stock impacts and sent alerts in `alerts.db`
 - `mailer.py` builds and sends the HTML email
+- `tests/` has the offline tests
 
 ## Limits
 

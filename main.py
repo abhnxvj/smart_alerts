@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import time
 from dotenv import load_dotenv
@@ -16,6 +17,19 @@ BATCH_SIZE = 25
 MAX_DAYS = 7
 # actions logs of a public repo can be read by anyone, so names are printed only on own machine
 SHOW_NAMES = os.getenv("GITHUB_ACTIONS") != "true"
+
+
+def open_db(sample, dry):
+    if not dry:
+        return store.connect()
+    # dry run works on a copy, so alerts.db is never changed by it
+    # samples keep using the same copy, the followup file needs events of the first one
+    if not sample:
+        if os.path.exists("alerts.db"):
+            shutil.copy("alerts.db", "dry_run.db")
+        elif os.path.exists("dry_run.db"):
+            os.remove("dry_run.db")
+    return store.connect("dry_run.db")
 
 
 def days_to_fetch(con):
@@ -133,7 +147,7 @@ def add_alert(alerts, a):
 
 def run(mock=False, sample=None, dry=False):
     holdings = news.load_portfolio()
-    con = store.connect()
+    con = open_db(sample, dry)
 
     start = time.time()
     all_news, feeds_failed = collect_news(con, holdings, sample)
@@ -200,6 +214,8 @@ def run(mock=False, sample=None, dry=False):
         mailer.send_mail(alerts)
         print("email sent to", os.getenv("ALERT_TO"))
         store.mark_sent(con, alerts)
+
+    con.close()
 
     # make the GitHub run red so the problem is visible
     if stats["failed"] > 0 or feeds_failed > 0:
