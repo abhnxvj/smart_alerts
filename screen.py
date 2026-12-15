@@ -24,19 +24,25 @@ For each headline decide:
 - impact: 0-10, how much it can change the fundamentals or stock price of the most affected holding
 {rules}
 - type: one of earnings, deal, regulatory, legal, management, product, macro, other
+- release: true if the headline may be reporting India's newly released retail inflation (CPI) number, an RBI
+  monetary policy decision (also when rates are unchanged) or the Union Budget being presented. Otherwise false.
 
 Headlines:
 {lines}
 
 Return one item for every headline. JSON only:
-{{"items": [{{"i": 0, "relevant": true, "impact": 5, "type": "earnings"}}]}}"""
+{{"items": [{{"i": 0, "relevant": true, "impact": 5, "type": "earnings", "release": false}}]}}"""
 
 EVENT_PROMPT = """You track news events for an Indian retail investor. Each real-world event is stored only once,
 even if it affects many companies.
 
 New headline: {title}
 Source: {source}
+Published: {published}
 Found in feeds: {symbols}
+
+Other headlines that may be about the same news:
+{related}
 
 Events already being tracked in the last 7 days:
 {events}
@@ -48,17 +54,31 @@ Tasks:
    These are also the SAME event:
    - one company's sales, dispatch or production numbers for the same month, or results for the same quarter
    - the same data release or policy decision (like this month's inflation) in different words
+   - all announcements made in one Union Budget
    - several banks or NBFCs changing deposit rates in the same week
 2. material_change = true only if the headline adds a NEW fact:
    a new number, decision, order, deal, party, reversal or escalation.
    NOT material: the same announcement reported by another outlet, explainers ("what it means"),
    stock price moves, analyst comments on news already tracked, or small extra details of a tracked event.
-3. summary: 1-2 lines, the full event so far including this headline. Name the company or institution involved.
-4. what_changed: one plain news-style sentence under 20 words, starting with the company or institution name.
-   Example: "Maruti Suzuki raised prices on select models by up to 0.3%."
+3. has_fact = true only if you can say exactly what happened: a number, decision, order, deal or action.
+   Use false if the headline only names a topic (like "India's GDP Performance") and the other headlines
+   do not clearly give the details of the same news.
+4. summary: 1-2 lines, the full event so far including this headline. Name the company or institution involved.
+5. what_changed: one plain news-style sentence under 30 words, starting with the company or institution name.
+   Include the number, the month or quarter it is for, and the previous or expected number when they are given.
+   Good: "India's GDP grew 7.1% in the July-September quarter, above the 6.8% estimate."
+   Bad: "Press Information Bureau reported on India's GDP performance."
    Never start with "The new information" or "This headline".
+   For summary and what_changed use only facts written in the headlines above. Take details from the other
+   headlines only if they are clearly about the same announcement. Never guess a number or a period.
+6. release: "cpi", "rbi" or "budget" if the headline reports the official announcement itself, otherwise null.
+   - cpi: India's all-India retail inflation (CPI) number for the latest month. Not WPI, not another country.
+   - rbi: a decision of the RBI monetary policy committee, also when rates are unchanged. Not the minutes.
+   - budget: the Union Budget presented in Parliament. Not a state budget.
+   Use null for forecasts, previews, expectations, opinions, demands, market reactions, explainers, and for
+   numbers or decisions that are old compared to the published date.
 
-Return JSON only with keys: event_id, material_change, summary, what_changed"""
+Return JSON only with keys: event_id, material_change, has_fact, summary, what_changed, release"""
 
 IMPACT_PROMPT = """You map a news event to the holdings it affects, for an Indian retail investor.
 
@@ -77,11 +97,15 @@ For each holding:
 - impact: 0-10, how much the event can change this company's fundamentals or stock price
 {rules}
   Score the effect on this company, not how big the news is for the country.
-- direction: positive, negative, mixed or unclear
-- why_it_matters: one short sentence on why this matters for someone holding it. No buy/sell advice.
+- direction: positive or negative for this company. Use mixed only if there is a real good and a real bad effect,
+  and then name both in why_it_matters. If you cannot say which way it goes, leave the holding out.
+- why_it_matters: one or two short, simple sentences: what exactly goes up or down for this company, and why.
+  Good: "Higher rates raise its borrowing cost, so profit on new loans can shrink."
+  Bad: "GDP growth affects consumer demand, impacting sales." It does not say which way.
+  No buy/sell advice.
 
 Return JSON only:
-{{"stocks": [{{"symbol": "HDFCBANK", "impact": 7, "direction": "mixed", "why_it_matters": "..."}}]}}"""
+{{"stocks": [{{"symbol": "HDFCBANK", "impact": 7, "direction": "negative", "why_it_matters": "..."}}]}}"""
 
 
 def clean_json(text):
@@ -124,7 +148,46 @@ def screen_openai(holdings, news):
     return data["items"]
 
 
-def identify_event(n, events, typ, mock=False):
+COMMON_WORDS = ["the", "and", "for", "with", "from", "india", "indias", "indian", "news", "today", "after", "says", "what", "how",
+                "why", "will", "are", "has", "its", "this", "that", "new", "over", "into", "ltd", "share", "shares", "stock"]
+
+
+def title_words(title):
+    t = title.lower().replace("\u2019", "").replace("'", "")
+    word = ""
+    res = []
+    for ch in t + " ":
+        if ch.isalnum():
+            word += ch
+            continue
+        if len(word) > 2 and word not in COMMON_WORDS and not word.isdigit() and word not in res:
+            res.append(word)
+        word = ""
+    return res
+
+
+def related_news(n, all_news):
+    # headlines of the last 2 days with the most words in common
+    words = title_words(n["title"])
+    found = []
+    for x in all_news:
+        if x["id"] == n["id"] or abs(x.get("time", 0) - n.get("time", 0)) > 2 * 24 * 3600:
+            continue
+        cnt = 0
+        for w in title_words(x["title"]):
+            if w in words:
+                cnt += 1
+        # one common word is enough only for very short titles
+        if cnt >= 2 or (cnt == 1 and len(words) <= 2):
+            found.append((cnt, x))
+    found.sort(key=lambda f: f[0], reverse=True)
+    res = []
+    for f in found[:10]:
+        res.append(f[1])
+    return res
+
+
+def identify_event(n, events, typ, mock=False, all_news=[]):
     if mock:
         return identify_mock(n, events, typ)
 
@@ -134,7 +197,14 @@ def identify_event(n, events, typ, mock=False):
     if ev == "":
         ev = "none"
 
-    prompt = EVENT_PROMPT.format(title=n["title"], source=n["source"], symbols=", ".join(n["symbols"]), events=ev)
+    rel = ""
+    for x in related_news(n, all_news):
+        rel += "- " + x["title"] + " (" + (x.get("published") or "date unknown") + ")\n"
+    if rel == "":
+        rel = "none"
+
+    prompt = EVENT_PROMPT.format(title=n["title"], source=n["source"], published=n.get("published") or "unknown",
+                                 symbols=", ".join(n["symbols"]), events=ev, related=rel)
     r = ask_openai(os.getenv("EXPLAIN_MODEL", "gpt-4o"), prompt)
 
     # model can return an id that does not exist, treat that as a new event

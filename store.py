@@ -19,6 +19,7 @@ def connect(path="alerts.db"):
         title text, what_changed text, score real, sent_at text)""")
     cur.execute("""create table if not exists pending_alerts (
         event_id integer primary key, data text)""")
+    cur.execute("create table if not exists releases (event_id integer primary key, name text, created_at text)")
     cur.execute("create table if not exists meta (key text primary key, value text)")
     con.commit()
     return con
@@ -82,6 +83,15 @@ def save_event(con, event_id, summary, typ, stocks):
                     (event_id, m["symbol"], m["impact"], m["direction"], now()))
     con.commit()
     return event_id
+
+
+def release_done(con, event_id):
+    return con.execute("select 1 from releases where event_id = ?", (event_id,)).fetchone() is not None
+
+
+def save_release(con, event_id, name):
+    con.execute("insert or ignore into releases values (?, ?, ?)", (event_id, name, now()))
+    con.commit()
 
 
 def save_pending(con, a):

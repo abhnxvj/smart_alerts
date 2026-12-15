@@ -42,10 +42,12 @@ def time_text(t, now=None):
 def build_html(alerts):
     html = '<div style="font-family:Arial,sans-serif;max-width:640px">'
     html += '<h2 style="margin-bottom:4px">Smart Alerts</h2>'
-    html += '<p style="color:#5f6368;margin-top:0">' + str(len(alerts)) + ' event(s) affecting your holdings</p>'
+    html += '<p style="color:#5f6368;margin-top:0">' + str(len(alerts)) + ' event(s) for your portfolio</p>'
 
     for a in alerts:
-        color = COLORS.get(a["stocks"][0]["direction"], "#5f6368")
+        color = "#5f6368"
+        if len(a["stocks"]) > 0:
+            color = COLORS.get(a["stocks"][0]["direction"], "#5f6368")
         html += '<div style="border-left:4px solid ' + color + ';padding:8px 12px;margin:14px 0;background:#f8f9fa">'
         times = a.get("times", [0] * len(a["updates"]))
         for i in range(len(a["updates"])):
@@ -54,6 +56,8 @@ def build_html(alerts):
             if when != "":
                 html += '<br><span style="color:#5f6368;font-size:13px">' + when + '</span>'
             html += '</p>'
+        if len(a["stocks"]) == 0:
+            html += '<p style="margin:8px 0">Market-wide news, no direct effect found on one of your holdings.</p>'
         for m in a["stocks"]:
             color = COLORS.get(m["direction"], "#5f6368")
             html += '<p style="margin:8px 0"><b>' + escape(m["symbol"]) + '</b> &middot; ' + str(round(m["weight"] * 100)) + '% of portfolio'
@@ -79,6 +83,8 @@ def send_mail(alerts):
             if m["symbol"] not in names:
                 names.append(m["symbol"])
     short = ", ".join(names[:5])
+    if short == "":
+        short = "Market"
     if len(names) > 5:
         short += " +" + str(len(names) - 5) + " more"
 

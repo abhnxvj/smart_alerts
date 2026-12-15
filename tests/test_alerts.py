@@ -18,6 +18,7 @@ HOLDINGS = [
     {"symbol": "SMALL", "name": "Small", "weight": 0.1, "keywords": ["small"]},
 ]
 
+real_send_mail = mailer.send_mail
 sent = []
 batches = []
 reply = {}
@@ -29,12 +30,14 @@ def fake_openai(model, prompt):
         batches.append(n)
         items = []
         for i in range(n):
-            items.append({"i": i, "relevant": True, "impact": reply["screen"], "type": "deal"})
+            items.append({"i": i, "impact": reply["screen"], "type": "deal",
+                          "relevant": reply["relevant"], "release": reply["maybe_release"]})
         return {"items": items}
     if "You track" in prompt:
         if reply["track_error"]:
             raise RuntimeError("model down")
-        return {"event_id": reply["event_id"], "material_change": True, "summary": "deal", "what_changed": "new fact"}
+        return {"event_id": reply["event_id"], "material_change": reply["material"], "summary": "deal",
+                "what_changed": "new fact", "release": reply["release"], "has_fact": reply["has_fact"]}
     stocks = []
     for s, impact in reply["stocks"]:
         stocks.append({"symbol": s, "impact": impact, "direction": "positive", "why_it_matters": "x"})
@@ -52,7 +55,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "HIGH_IMPACT", 8)
     sent.clear()
     batches.clear()
-    reply.update({"screen": 8, "event_id": None, "track_error": False, "stocks": [("BIG", 8)]})
+    reply.update({"screen": 8, "event_id": None, "track_error": False, "stocks": [("BIG", 8)],
+                  "relevant": True, "material": True, "maybe_release": False, "release": None, "has_fact": True})
 
 
 def write_news(titles):
@@ -253,10 +257,10 @@ def test_each_update_has_its_time(monkeypatch):
 
     old_track = screen.identify_event
 
-    def track(n, events, typ, mock):
+    def track(n, events, typ, mock, all_news):
         if len(events) > 0:
             reply["event_id"] = events[0]["id"]
-        return old_track(n, events, typ, mock)
+        return old_track(n, events, typ, mock, all_news)
 
     monkeypatch.setattr(news, "fetch_news", fake_fetch)
     monkeypatch.setattr(screen, "identify_event", track)
@@ -277,3 +281,119 @@ def test_old_pending_alert_without_times():
     main.add_alert(alerts, new)
     assert alerts[0]["times"] == [0, 1797000000]
     assert mailer.build_html(alerts).count("News time:") == 1
+
+
+def set_release(name):
+    reply.update({"screen": 4, "relevant": False, "maybe_release": True, "release": name, "stocks": [("SMALL", 3)]})
+
+
+@pytest.mark.parametrize("name", ["cpi", "rbi", "budget"])
+def test_release_always_alerts(name):
+    set_release(name)
+    write_news(["announcement"])
+    main.run(sample="s.json")
+    assert len(sent) == 1
+    assert sent[0][0]["stocks"][0]["symbol"] == "SMALL"
+
+
+def test_release_alerts_only_once():
+    set_release("cpi")
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    reply["event_id"] = 1
+    write_news(["inflation rises to 6.17%", "inflation above 6%"])
+    main.run(sample="s.json")
+    assert len(sent) == 1
+
+
+def test_big_update_after_release_still_alerts():
+    set_release("budget")
+    write_news(["budget presented"])
+    main.run(sample="s.json")
+    reply.update({"event_id": 1, "screen": 9, "relevant": True, "stocks": [("BIG", 9)]})
+    write_news(["budget raises tax"])
+    main.run(sample="s.json")
+    assert len(sent) == 2
+
+
+def test_forecast_is_not_a_release():
+    # small model flagged it but the stronger one said no
+    set_release(None)
+    write_news(["inflation likely rose to 6.3%"])
+    main.run(sample="s.json")
+    assert sent == []
+    assert count("alerts.db", "events") == 0
+
+
+def test_release_on_event_tracked_before():
+    # event already there from a forecast, so model may call the number not material
+    reply["stocks"] = [("BIG", 6)]
+    write_news(["inflation may jump"])
+    main.run(sample="s.json")
+    assert sent == []
+    set_release("cpi")
+    reply.update({"event_id": 1, "material": False})
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    assert len(sent) == 1
+
+
+def test_release_without_affected_stocks(monkeypatch):
+    mails = []
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            pass
+
+        def login(self, user, pwd):
+            pass
+
+        def sendmail(self, user, to, msg):
+            mails.append(msg)
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", FakeSMTP)
+    monkeypatch.setattr(main.mailer, "send_mail", real_send_mail)
+    monkeypatch.setenv("GMAIL_USER", "a@example.com")
+    monkeypatch.setenv("ALERT_TO", "a@example.com")
+    set_release("rbi")
+    reply["stocks"] = []
+    write_news(["RBI keeps repo rate unchanged"])
+    main.run(sample="s.json")
+    assert "Subject: Smart Alert: Market - new fact" in mails[0]
+    assert count("alerts.db", "pending_alerts") == 0
+
+
+def test_vague_headline_is_dropped():
+    reply["has_fact"] = False
+    write_news(["India's GDP Performance"])
+    main.run(sample="s.json")
+    assert sent == []
+    assert count("alerts.db", "events") == 0
+    assert count("alerts.db", "seen") == 1
+
+
+def test_vague_release_waits_for_the_number():
+    set_release("cpi")
+    reply["has_fact"] = False
+    write_news(["inflation data released"])
+    main.run(sample="s.json")
+    assert sent == []
+    reply["has_fact"] = True
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    assert len(sent) == 1
+
+
+def test_related_news():
+    day = 24 * 3600
+    titles = [("India\u2019s GDP Performance", 10 * day), ("GDP grew 7.1% in Q2", 10 * day), ("Maruti sales rise", 10 * day),
+              ("GDP grew 6.8% in Q1", 2 * day)]
+    items = []
+    for t, when in titles:
+        items.append({"id": t, "title": t, "time": when})
+    res = screen.related_news(items[0], items)
+    assert len(res) == 1
+    assert res[0]["title"] == "GDP grew 7.1% in Q2"

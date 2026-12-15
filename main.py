@@ -13,6 +13,8 @@ load_dotenv()
 
 MIN_IMPACT = int(os.getenv("MIN_IMPACT", "6"))
 HIGH_IMPACT = int(os.getenv("HIGH_IMPACT", "8"))
+# these are always alerted once, whatever their impact is
+RELEASES = ["cpi", "rbi", "budget"]
 BATCH_SIZE = 25
 MAX_DAYS = 7
 # actions logs of a public repo can be read by anyone, so names are printed only on own machine
@@ -69,14 +71,25 @@ def collect_news(con, holdings, sample):
     return res, failed
 
 
-def process_headline(con, holdings, n, s, alerts, stats, mock):
-    if not s["relevant"] or s["impact"] < MIN_IMPACT:
+def process_headline(con, holdings, n, s, alerts, stats, mock, all_news):
+    maybe_release = s.get("release") is True
+    if not maybe_release and (not s["relevant"] or s["impact"] < MIN_IMPACT):
         return None
     stats["passed_screen"] += 1
 
     # step 2: is it a new event or one we already track?
     events = store.open_events(con)
-    r = screen.identify_event(n, events, s["type"], mock)
+    r = screen.identify_event(n, events, s["type"], mock, all_news)
+    # headline only names a topic, there is nothing to tell
+    if r.get("has_fact") is False:
+        return None
+
+    # inflation number, RBI policy or budget, first time for this event
+    release = r.get("release") in RELEASES and not store.release_done(con, r["event_id"])
+    if release:
+        r["material_change"] = True
+    elif not s["relevant"] or s["impact"] < MIN_IMPACT:
+        return None
 
     # step 3: which holdings does this event affect, and how much
     mapped = []
@@ -85,9 +98,9 @@ def process_headline(con, holdings, n, s, alerts, stats, mock):
 
     stocks = []
     total = 0
-    send = False
+    send = release
     for m in mapped:
-        if m["impact"] < MIN_IMPACT:
+        if m["impact"] < MIN_IMPACT and not release:
             continue
         for h in holdings:
             if h["symbol"] == m["symbol"]:
@@ -105,6 +118,8 @@ def process_headline(con, holdings, n, s, alerts, stats, mock):
 
     # save only after all model calls worked, otherwise a retry would look like old news
     event_id = store.save_event(con, r["event_id"], r["summary"], s["type"], mapped)
+    if release:
+        store.save_release(con, event_id, r["release"])
     if r["material_change"]:
         stats["material"] += 1
     else:
@@ -173,7 +188,7 @@ def run(mock=False, sample=None, dry=False):
         for s in scores:
             n = batch[s["i"]]
             try:
-                a = process_headline(con, holdings, n, s, alerts, stats, mock)
+                a = process_headline(con, holdings, n, s, alerts, stats, mock, all_news)
             except Exception as e:
                 # not marked seen, so the next run tries it again
                 if SHOW_NAMES:

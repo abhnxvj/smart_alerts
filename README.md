@@ -27,6 +27,10 @@ Events and stocks are many-to-many. "RBI cuts repo rate by 50 bps" is stored onc
 
 Every update in the email shows the date and time of its news in IST, and how long the NSE has been open since then (Mon-Fri, 9:15 to 15:30). So for inflation data, an RBI decision or the budget you can see whether the market has had time to react.
 
+Three announcements are always alerted once, even with a low impact score: India's CPI inflation number, an RBI policy decision (also when rates do not change) and the Union Budget. The small model flags them and the stronger model confirms it is the real announcement, not a forecast or an explainer. Later news on the same event follows the normal rules. The list is `RELEASES` in `main.py`.
+
+Step 2 also gets up to 10 similar headlines from the last 2 days, so the alert can give the number and the month or quarter even when one headline leaves them out. A headline with no actual fact, like "India's GDP Performance", is dropped.
+
 Two models because most headlines are noise. A small, cheap model screens all of them in batches, and the stronger model only sees the few that survive. Step 2 is what stops "Reliance stake buy: what we know" from alerting you again after you already got "Reliance to acquire stake for Rs 2,000 crore", while still alerting on "Reliance raises stake buy to Rs 3,500 crore".
 
 Each run goes back to the last run that had no failures (up to 7 days), so weekend news is picked up on Monday. If a news feed fails 3 times, the rest of the run continues and the next run covers it again.
