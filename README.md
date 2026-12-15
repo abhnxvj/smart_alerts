@@ -31,6 +31,8 @@ Three announcements are always alerted once, even with a low impact score: India
 
 Step 2 also gets up to 10 similar headlines from the last 2 days, so the alert can give the number and the month or quarter even when one headline leaves them out. A headline with no actual fact, like "India's GDP Performance", is dropped.
 
+When the news is a number (results, sales, inflation, GDP, rates), one more search looks for the expected, previous and year-ago numbers, and the card shows them next to the actual one. A number is shown only if it is really written in the headline the model took it from. The comparison is also used for the impact score, so "strong sales" that grew only 2-3% do not score high.
+
 Two models because most headlines are noise. A small, cheap model screens all of them in batches, and the stronger model only sees the few that survive. Step 2 is what stops "Reliance stake buy: what we know" from alerting you again after you already got "Reliance to acquire stake for Rs 2,000 crore", while still alerting on "Reliance raises stake buy to Rs 3,500 crore".
 
 Each run goes back to the last run that had no failures (up to 7 days), so weekend news is picked up on Monday. If a news feed fails 3 times, the rest of the run continues and the next run covers it again.
@@ -116,6 +118,7 @@ In GitHub Actions the log shows only counts, not stock names, because logs of a 
 
 - Google News RSS gives headlines only, not full articles, so the models judge from the headline.
 - The first run sees a day of backlog. Every new headline is processed in the same run, so the first run is slower and costs more.
+- Comparison numbers come from headlines too. If no headline mentions an estimate, the card says it was not found.
 - The time shown is when the headline was published, not the official release time. It is usually a few minutes after the announcement, but can be later if the alert came from a follow-up article.
 - Market open time does not know about NSE holidays, and it does not check the actual price move. Markets can also price in expected news before the announcement.
 - Impact scores come from the model, not from price data. They can be checked later by comparing alerts with next-day price moves.

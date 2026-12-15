@@ -121,6 +121,20 @@ def fetch_news(h, days=1):
     return res, failed
 
 
+def search_titles(query, days=45):
+    # second search is for estimates, they come in different articles than the result
+    res = []
+    for q in [query, query + " expected estimate"]:
+        entries = get_feed(q + " when:" + str(days) + "d")
+        if entries is None:
+            continue
+        for e in entries[:30]:
+            line = e.get("title", "") + " (" + e.get("published", "")[5:16] + ")"
+            if line not in res:
+                res.append(line)
+    return res
+
+
 def load_sample_news(path="sample_news.json"):
     f = open(path, encoding="utf-8")
     data = json.load(f)

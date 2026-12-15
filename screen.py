@@ -1,4 +1,5 @@
 import os
+import re
 import json
 
 IMPACT_RULES = """  0-3 = noise: daily price moves, listicles, stock tips, opinions, previews, explainers, a single broker target
@@ -77,13 +78,44 @@ Tasks:
    - budget: the Union Budget presented in Parliament. Not a state budget.
    Use null for forecasts, previews, expectations, opinions, demands, market reactions, explainers, and for
    numbers or decisions that are old compared to the published date.
+7. search: if the news is about a reported number that can be compared (results, sales, production, inflation, GDP,
+   interest rate), a Google News search of 4-8 words to find the expected, previous and year-ago number.
+   Name the company or country, the metric and the month or quarter, like "Maruti Suzuki November 2026 sales
+   year on year" or "India retail inflation November 2026". Otherwise null.
 
-Return JSON only with keys: event_id, material_change, has_fact, summary, what_changed, release"""
+Return JSON only with keys: event_id, material_change, has_fact, summary, what_changed, release, search"""
+
+COMPARE_PROMPT = """You find comparison numbers for a news event, for an Indian retail investor.
+
+Event: {summary}
+Latest update: {what_changed}
+
+Headlines, each with its number and date:
+{lines}
+
+Find these, only for the same company or country, the same metric and the same month or quarter as the event:
+- actual: the reported number. For company sales use the total sales if a headline gives it.
+- expected: what analysts, a poll or an estimate expected before the announcement
+- previous: the number of the month or quarter just before
+- last_year: the change compared to the same month or quarter last year, or the number of that period
+
+For each one give text (under 12 words, with the unit and the period or who estimated it) and src, the number of
+the one headline it comes from. Every number in text must be written in that headline. Do not calculate anything.
+Do not mix up metrics: total sales, domestic sales, production and one model's sales are different, and so are
+revenue and profit. Use null when no headline gives it.
+
+- verdict: one simple sentence on how the actual number compares, like "Slightly below the 6.3% estimate, but higher
+  than October." Use only the numbers above. null if there is nothing to compare with.
+
+Return JSON only:
+{{"actual": {{"text": "6.17% in November", "src": 3}}, "expected": {{"text": "6.3% (Reuters poll)", "src": 8}},
+"previous": null, "last_year": null, "verdict": "..."}}"""
 
 IMPACT_PROMPT = """You map a news event to the holdings it affects, for an Indian retail investor.
 
 Event: {summary}
 Latest update: {what_changed}
+Comparison: {numbers}
 
 Portfolio holdings:
 {portfolio}
@@ -96,6 +128,8 @@ For each holding:
 - symbol: exactly as written above
 - impact: 0-10, how much the event can change this company's fundamentals or stock price
 {rules}
+  If there is a comparison, judge by it: a number close to what was expected, or growth of only a few percent, is
+  routine (5 or below) even if the headline sounds strong. Direction also depends on expected versus actual.
   Score the effect on this company, not how big the news is for the country.
 - direction: positive or negative for this company. Use mixed only if there is a real good and a real bad effect,
   and then name both in why_it_matters. If you cannot say which way it goes, leave the holding out.
@@ -216,12 +250,66 @@ def identify_event(n, events, typ, mock=False, all_news=[]):
     return r
 
 
+COMPARE_NAMES = [("actual", "Actual"), ("expected", "Expected"), ("previous", "Previous"), ("last_year", "Vs last year")]
+
+
+def numbers_in(text):
+    res = []
+    for x in re.findall(r"\d+(?:\.\d+)?", text.replace(",", "")):
+        res.append(float(x))
+    return res
+
+
+def check_numbers(text, source):
+    # every number in text should be there in source
+    found = numbers_in(source)
+    for x in numbers_in(text):
+        if x not in found:
+            return False
+    return True
+
+
+def compare_numbers(r, titles):
+    lines = ""
+    for i in range(len(titles)):
+        lines += str(i) + ". " + titles[i] + "\n"
+    prompt = COMPARE_PROMPT.format(summary=r["summary"], what_changed=r["what_changed"], lines=lines)
+    data = ask_openai(os.getenv("EXPLAIN_MODEL", "gpt-4o"), prompt)
+
+    # model can make up numbers, so keep only what the headline really says
+    res = {}
+    all_text = ""
+    for key, name in COMPARE_NAMES:
+        d = data.get(key)
+        if not isinstance(d, dict) or not d.get("text") or d.get("src") not in range(len(titles)):
+            continue
+        if len(numbers_in(d["text"])) == 0 or not check_numbers(d["text"], titles[d["src"]]):
+            continue
+        res[key] = d["text"]
+        all_text += d["text"] + " "
+    if "actual" not in res or len(res) == 1:
+        return None
+    if data.get("verdict") and check_numbers(data["verdict"], all_text):
+        res["verdict"] = data["verdict"]
+    return res
+
+
+def compare_text(c):
+    if not c:
+        return "not available"
+    res = ""
+    for key, name in COMPARE_NAMES:
+        if key in c:
+            res += name + ": " + c[key] + ". "
+    return res + c.get("verdict", "")
+
+
 def map_impact(holdings, n, r, mock=False):
     if mock:
         stocks = map_mock(n)
     else:
         prompt = IMPACT_PROMPT.format(rules=IMPACT_RULES, summary=r["summary"], what_changed=r["what_changed"],
-                                      portfolio=portfolio_lines(holdings))
+                                      numbers=compare_text(r.get("compare")), portfolio=portfolio_lines(holdings))
         stocks = ask_openai(os.getenv("EXPLAIN_MODEL", "gpt-4o"), prompt)["stocks"]
 
     # keep only real holdings, each one once

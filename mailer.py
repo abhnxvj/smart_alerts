@@ -5,6 +5,8 @@ from html import escape
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
+from screen import COMPARE_NAMES
+
 COLORS = {"positive": "#1e8e3e", "negative": "#d93025", "mixed": "#e37400", "unclear": "#5f6368"}
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -39,6 +41,23 @@ def time_text(t, now=None):
     return res
 
 
+def compare_html(c):
+    if not c:
+        return ""
+    html = '<table style="font-size:14px;margin:6px 0;border-collapse:collapse">'
+    for key, name in COMPARE_NAMES:
+        text = c.get(key)
+        if text is None:
+            if key != "expected":
+                continue
+            text = "not found in headlines"
+        html += '<tr><td style="color:#5f6368;padding:2px 14px 2px 0">' + name + '</td><td>' + escape(text) + '</td></tr>'
+    html += '</table>'
+    if c.get("verdict"):
+        html += '<p style="margin:6px 0">' + escape(c["verdict"]) + '</p>'
+    return html
+
+
 def build_html(alerts):
     html = '<div style="font-family:Arial,sans-serif;max-width:640px">'
     html += '<h2 style="margin-bottom:4px">Smart Alerts</h2>'
@@ -50,12 +69,14 @@ def build_html(alerts):
             color = COLORS.get(a["stocks"][0]["direction"], "#5f6368")
         html += '<div style="border-left:4px solid ' + color + ';padding:8px 12px;margin:14px 0;background:#f8f9fa">'
         times = a.get("times", [0] * len(a["updates"]))
+        compares = a.get("compares", [None] * len(a["updates"]))
         for i in range(len(a["updates"])):
             html += '<p style="margin:6px 0"><b>' + escape(a["updates"][i]) + '</b>'
             when = time_text(times[i])
             if when != "":
                 html += '<br><span style="color:#5f6368;font-size:13px">' + when + '</span>'
             html += '</p>'
+            html += compare_html(compares[i])
         if len(a["stocks"]) == 0:
             html += '<p style="margin:8px 0">Market-wide news, no direct effect found on one of your holdings.</p>'
         for m in a["stocks"]:

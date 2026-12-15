@@ -71,6 +71,20 @@ def collect_news(con, holdings, sample):
     return res, failed
 
 
+def get_comparison(r):
+    # expected, previous and year-ago numbers. the alert still goes without it if this fails
+    if not r.get("search"):
+        return None
+    try:
+        titles = news.search_titles(r["search"])
+        if len(titles) == 0:
+            return None
+        return screen.compare_numbers(r, titles)
+    except Exception as e:
+        print("  comparison failed:", type(e).__name__)
+        return None
+
+
 def process_headline(con, holdings, n, s, alerts, stats, mock, all_news):
     maybe_release = s.get("release") is True
     if not maybe_release and (not s["relevant"] or s["impact"] < MIN_IMPACT):
@@ -94,6 +108,7 @@ def process_headline(con, holdings, n, s, alerts, stats, mock, all_news):
     # step 3: which holdings does this event affect, and how much
     mapped = []
     if r["material_change"]:
+        r["compare"] = get_comparison(r)
         mapped = screen.map_impact(holdings, n, r, mock)
 
     stocks = []
@@ -136,7 +151,7 @@ def process_headline(con, holdings, n, s, alerts, stats, mock, all_news):
         "event_id": event_id, "score": total, "stocks": stocks,
         "title": n["title"], "source": n["source"], "link": n["link"],
         "what_changed": r["what_changed"], "updates": [r["what_changed"]],
-        "times": [n.get("time", 0)], "summary": r["summary"],
+        "times": [n.get("time", 0)], "compares": [r.get("compare")], "summary": r["summary"],
     }
 
 
@@ -156,7 +171,8 @@ def add_alert(alerts, a):
         for m in a["stocks"]:
             a["score"] += m["score"]
         a["updates"] = old["updates"] + a["updates"]
-        # alerts saved by an older version have no times
+        # alerts saved by an older version have no times and compares
+        a["compares"] = old.get("compares", [None] * len(old["updates"])) + a["compares"]
         a["times"] = old.get("times", [0] * len(old["updates"])) + a["times"]
         alerts.remove(old)
         break

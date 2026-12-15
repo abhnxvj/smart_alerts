@@ -21,6 +21,7 @@ HOLDINGS = [
 real_send_mail = mailer.send_mail
 sent = []
 batches = []
+prompts = []
 reply = {}
 
 
@@ -37,7 +38,10 @@ def fake_openai(model, prompt):
         if reply["track_error"]:
             raise RuntimeError("model down")
         return {"event_id": reply["event_id"], "material_change": reply["material"], "summary": "deal",
-                "what_changed": "new fact", "release": reply["release"], "has_fact": reply["has_fact"]}
+                "what_changed": "new fact", "release": reply["release"], "has_fact": reply["has_fact"], "search": reply["search"]}
+    if "You find comparison" in prompt:
+        return reply["compare"]
+    prompts.append(prompt)
     stocks = []
     for s, impact in reply["stocks"]:
         stocks.append({"symbol": s, "impact": impact, "direction": "positive", "why_it_matters": "x"})
@@ -55,8 +59,9 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "HIGH_IMPACT", 8)
     sent.clear()
     batches.clear()
+    prompts.clear()
     reply.update({"screen": 8, "event_id": None, "track_error": False, "stocks": [("BIG", 8)],
-                  "relevant": True, "material": True, "maybe_release": False, "release": None, "has_fact": True})
+                  "relevant": True, "material": True, "maybe_release": False, "release": None, "has_fact": True, "search": None, "compare": {}})
 
 
 def write_news(titles):
@@ -277,6 +282,7 @@ def test_old_pending_alert_without_times():
     new = dict(old)
     new["updates"] = ["b"]
     new["times"] = [1797000000]
+    new["compares"] = [None]
     alerts = [old]
     main.add_alert(alerts, new)
     assert alerts[0]["times"] == [0, 1797000000]
@@ -397,3 +403,59 @@ def test_related_news():
     res = screen.related_news(items[0], items)
     assert len(res) == 1
     assert res[0]["title"] == "GDP grew 7.1% in Q2"
+
+
+TITLES = [
+    "India's retail inflation at 6.17% in November (14 Dec 2026)",
+    "Retail inflation likely rose to 6.3% in Nov: Reuters poll (09 Dec 2026)",
+    "Inflation rises to 6.17% from 6.09% in October (14 Dec 2026)",
+]
+
+
+def set_compare(monkeypatch, expected):
+    monkeypatch.setattr(news, "search_titles", lambda q: TITLES)
+    reply["search"] = "India retail inflation November 2026"
+    reply["compare"] = {
+        "actual": {"text": "6.17% in November", "src": 0}, "expected": expected,
+        "previous": {"text": "6.09% in October", "src": 2}, "last_year": None,
+        "verdict": "Below the 6.3% estimate.",
+    }
+
+
+def test_comparison_in_mail_and_impact(monkeypatch):
+    set_compare(monkeypatch, {"text": "6.3% (Reuters poll)", "src": 1})
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    html = mailer.build_html(sent[0])
+    for text in ["6.17% in November", "6.3% (Reuters poll)", "6.09% in October", "Below the 6.3% estimate."]:
+        assert text in html
+    assert "Expected: 6.3% (Reuters poll)" in prompts[0]
+
+
+@pytest.mark.parametrize("expected", [
+    {"text": "6.5% (Reuters poll)", "src": 1},
+    {"text": "6.3% (Reuters poll)", "src": 0},
+    {"text": "6.3%", "src": 99},
+    {"text": "higher", "src": 1},
+    None,
+])
+def test_made_up_number_is_not_shown(monkeypatch, expected):
+    set_compare(monkeypatch, expected)
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    c = sent[0][0]["compares"][0]
+    assert "expected" not in c
+    assert "verdict" not in c
+    assert "not found in headlines" in mailer.build_html(sent[0])
+
+
+def test_alert_goes_even_if_comparison_fails(monkeypatch):
+    def bad(q):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(news, "search_titles", bad)
+    reply["search"] = "x"
+    write_news(["inflation at 6.17%"])
+    main.run(sample="s.json")
+    assert sent[0][0]["compares"] == [None]
+    assert "Actual" not in mailer.build_html(sent[0])
