@@ -13,107 +13,188 @@ load_dotenv()
 MIN_IMPACT = int(os.getenv("MIN_IMPACT", "6"))
 ALERT_SCORE = float(os.getenv("ALERT_SCORE", "7"))
 HIGH_IMPACT = int(os.getenv("HIGH_IMPACT", "9"))
+BATCH_SIZE = 25
+MAX_DAYS = 7
+
+
+def days_to_fetch(con):
+    # go back to the last clean run, so weekends and failed runs are covered
+    last = store.get_last_run(con)
+    if last is None:
+        return 1
+    hours = (time.time() - last) / 3600
+    if hours <= 24:
+        return 1
+    return min(int(hours / 24) + 1, MAX_DAYS)
+
+
+def collect_news(con, holdings, sample):
+    failed = 0
+    if sample:
+        items = news.load_sample_news(sample)
+    else:
+        items = []
+        days = days_to_fetch(con)
+        for h in holdings + news.MACRO_FEEDS:
+            res, f = news.fetch_news(h, days)
+            items += res
+            failed += f
+
+    # same headline can come from many feeds, keep it once with all its symbols
+    pool = {}
+    for n in items:
+        if n["id"] not in pool:
+            n["symbols"] = []
+            pool[n["id"]] = n
+        if n["symbol"] not in pool[n["id"]]["symbols"]:
+            pool[n["id"]]["symbols"].append(n["symbol"])
+    res = list(pool.values())
+    # oldest first, so updates of an event come in the right order
+    res.sort(key=lambda n: n.get("time", 0))
+    return res, failed
+
+
+def process_headline(con, holdings, n, s, alerts, stats, mock):
+    if not s["relevant"] or s["impact"] < MIN_IMPACT:
+        return None
+    stats["passed_screen"] += 1
+
+    # step 2: is it a new event or one we already track?
+    events = store.open_events(con)
+    r = screen.identify_event(n, events, s["type"], mock)
+
+    # step 3: which holdings does this event affect, and how much
+    mapped = []
+    if r["material_change"]:
+        mapped = screen.map_impact(holdings, n, r, mock)
+
+    stocks = []
+    total = 0
+    send = False
+    for m in mapped:
+        if m["impact"] < MIN_IMPACT:
+            continue
+        for h in holdings:
+            if h["symbol"] == m["symbol"]:
+                m["weight"] = h["weight"]
+        # weight relative to an equal-weight portfolio, so 1.0 means average size
+        m["score"] = m["impact"] * m["weight"] * len(holdings)
+        total += m["score"]
+        if m["score"] >= ALERT_SCORE or m["impact"] >= HIGH_IMPACT:
+            send = True
+        stocks.append(m)
+    stocks.sort(key=lambda m: m["score"], reverse=True)
+
+    # save only after all model calls worked, otherwise a retry would look like old news
+    event_id = store.save_event(con, r["event_id"], r["summary"], s["type"], mapped)
+    if r["material_change"]:
+        stats["material"] += 1
+    else:
+        return None
+
+    # an update to an event that is already in this email always goes in
+    for a in alerts:
+        if a["event_id"] == event_id:
+            send = True
+    if not send:
+        return None
+
+    return {
+        "event_id": event_id, "score": total, "stocks": stocks,
+        "title": n["title"], "source": n["source"], "link": n["link"],
+        "what_changed": r["what_changed"], "updates": [r["what_changed"]], "summary": r["summary"],
+    }
+
+
+def add_alert(alerts, a):
+    # one card per event, later updates are merged into it
+    for old in alerts:
+        if old["event_id"] != a["event_id"]:
+            continue
+        names = []
+        for m in a["stocks"]:
+            names.append(m["symbol"])
+        for m in old["stocks"]:
+            if m["symbol"] not in names:
+                a["stocks"].append(m)
+        a["stocks"].sort(key=lambda m: m["score"], reverse=True)
+        a["score"] = 0
+        for m in a["stocks"]:
+            a["score"] += m["score"]
+        a["updates"] = old["updates"] + a["updates"]
+        alerts.remove(old)
+        break
+    alerts.append(a)
 
 
 def run(mock=False, sample=None, dry=False):
     holdings = news.load_portfolio()
     con = store.connect()
 
-    if sample:
-        all_news = news.load_sample_news(sample)
+    start = time.time()
+    all_news, feeds_failed = collect_news(con, holdings, sample)
+    fresh = []
+    for n in all_news:
+        if not store.is_seen(con, n["id"]):
+            fresh.append(n)
 
-    alerts = []
-    alerted = []
-    stats = {"fetched": 0, "new": 0, "passed_screen": 0, "material": 0}
+    # starts with alerts from older runs whose email failed
+    alerts = store.pending_alerts(con)
+    stats = {"fetched": len(all_news), "new": len(fresh), "screened": 0, "passed_screen": 0, "material": 0, "failed": 0}
 
-    for h in holdings:
-        if sample:
-            items = []
-            for n in all_news:
-                if n["symbol"] == h["symbol"]:
-                    items.append(n)
-        else:
-            items = news.fetch_news(h)
-            time.sleep(1)
-        stats["fetched"] += len(items)
-
-        fresh = []
-        for n in items:
-            if not store.is_seen(con, n["id"]):
-                fresh.append(n)
-        if len(fresh) == 0:
-            continue
-        stats["new"] += len(fresh)
-        fresh = fresh[:25]
-
-        # step 1: small model screens every headline
-        if mock:
-            scores = screen.screen_mock(h, fresh)
-        else:
-            scores = screen.screen_openai(h, fresh)
+    # step 1: small model screens every headline, BATCH_SIZE at a time
+    for i in range(0, len(fresh), BATCH_SIZE):
+        batch = fresh[i:i + BATCH_SIZE]
+        scores, errors = screen.screen_batch(holdings, batch, mock)
+        stats["screened"] += len(scores)
+        stats["failed"] += errors
 
         for s in scores:
-            n = fresh[s["i"]]
+            n = batch[s["i"]]
+            try:
+                a = process_headline(con, holdings, n, s, alerts, stats, mock)
+            except Exception as e:
+                # not marked seen, so the next run tries it again
+                print("  failed:", n["title"], "-", type(e).__name__, e)
+                stats["failed"] += 1
+                continue
+            if a is not None:
+                add_alert(alerts, a)
+                if not dry:
+                    store.save_pending(con, a)
             store.mark_seen(con, n)
-            if not s["relevant"] or s["impact"] < MIN_IMPACT:
-                continue
-            stats["passed_screen"] += 1
 
-            # step 2: stronger model checks it against events we already track
-            events = store.open_events(con, h["symbol"])
-            if mock:
-                r = screen.explain_mock(h, n, events, s["type"])
-            else:
-                r = screen.explain_openai(h, n, events)
+    # after any failure the next run goes back to the same point again
+    if not sample and feeds_failed == 0 and stats["failed"] == 0:
+        store.set_last_run(con, start)
 
-            event_id = store.save_event(con, h["symbol"], r["event_id"], r["summary"], s["impact"], r["direction"])
-            if not r["material_change"]:
-                continue
-            stats["material"] += 1
+    # event with the most portfolio exposure first
+    alerts.sort(key=lambda a: a["score"], reverse=True)
 
-            # weight relative to an equal-weight portfolio, so 1.0 means average size
-            # one alert per story per run, even if many outlets cover it
-            if event_id in alerted:
-                continue
-
-            score = s["impact"] * h["weight"] * len(holdings)
-            if score < ALERT_SCORE and s["impact"] < HIGH_IMPACT:
-                continue
-
-            alerted.append(event_id)
-            alerts.append({
-                "symbol": h["symbol"], "weight": h["weight"], "impact": s["impact"], "score": score,
-                "event_id": event_id, "title": n["title"], "source": n["source"], "link": n["link"],
-                "what_changed": r["what_changed"], "why_it_matters": r["why_it_matters"],
-                "summary": r["summary"], "direction": r["direction"],
-            })
-
-    # highest portfolio-weighted impact first
-    for i in range(len(alerts)):
-        for j in range(i + 1, len(alerts)):
-            if alerts[j]["score"] > alerts[i]["score"]:
-                alerts[i], alerts[j] = alerts[j], alerts[i]
-
-    print("fetched:", stats["fetched"], "| new:", stats["new"], "| passed screen:", stats["passed_screen"],
-          "| material:", stats["material"], "| alerts:", len(alerts))
-
-    if len(alerts) == 0:
-        return
+    print("fetched:", stats["fetched"], "| new:", stats["new"], "| screened:", stats["screened"],
+          "| passed screen:", stats["passed_screen"], "| material:", stats["material"],
+          "| failed:", stats["failed"], "| feeds failed:", feeds_failed, "| alerts:", len(alerts))
 
     for a in alerts:
-        print("  [" + a["symbol"] + "] score " + str(round(a["score"], 1)) + " - " + a["what_changed"])
+        names = []
+        for m in a["stocks"]:
+            names.append(m["symbol"] + " " + str(m["impact"]) + "/10")
+        print("  [" + ", ".join(names) + "] score " + str(round(a["score"], 1)) + " - " + a["what_changed"])
 
-    if dry:
+    if len(alerts) > 0 and dry:
         f = open("last_alert.html", "w", encoding="utf-8")
         f.write(mailer.build_html(alerts))
         f.close()
         print("dry run, email saved to last_alert.html")
-    else:
+    elif len(alerts) > 0:
+        # if this fails the alerts stay pending and go out in the next run
         mailer.send_mail(alerts)
         print("email sent to", os.getenv("ALERT_TO"))
+        store.mark_sent(con, alerts)
 
-    for a in alerts:
-        store.save_alert(con, a)
+    # make the GitHub run red so the problem is visible
+    if stats["failed"] > 0 or feeds_failed > 0:
+        sys.exit(str(stats["failed"]) + " headlines and " + str(feeds_failed) + " feed searches failed, next run will try them again")
 
 
 if __name__ == "__main__":

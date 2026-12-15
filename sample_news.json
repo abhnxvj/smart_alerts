@@ -68,5 +68,26 @@
   "source": "Mint",
   "link": "https://example.com/13",
   "published": ""
+ },
+ {
+  "symbol": "MACRO",
+  "title": "RBI cuts repo rate by 50 bps",
+  "source": "Reuters",
+  "link": "https://example.com/16",
+  "published": ""
+ },
+ {
+  "symbol": "HDFCBANK",
+  "title": "RBI cuts repo rate by 50 bps",
+  "source": "Reuters",
+  "link": "https://example.com/16",
+  "published": ""
+ },
+ {
+  "symbol": "MACRO",
+  "title": "India-US trade agreement announced",
+  "source": "Mint",
+  "link": "https://example.com/17",
+  "published": ""
  }
 ]
