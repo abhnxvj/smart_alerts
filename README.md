@@ -7,21 +7,29 @@ Most portfolio apps either send nothing or send every headline. Smart Alerts rea
 ## How it works
 
 ```
-Google News RSS (per holding)
+Company news (per holding)  +  Macro news (RBI, budget, trade, crude...)
         |
-   dedupe (SQLite)
+   dedupe (SQLite), same headline from many feeds is kept once
         |
-Step 1: gpt-4o-mini screens every headline -> relevant? impact 0-10?
+Step 1: gpt-4o-mini screens every headline, 25 at a time -> relevant? impact 0-10?
         |  (only impact >= MIN_IMPACT moves on)
-Step 2: gpt-4o compares it with events already tracked for that stock
-        -> same story or new event? any NEW fact? what changed? why it matters?
-        |  (repeats of a known story are dropped)
-Portfolio weighting: score = impact x (weight / equal weight)
-        |  (alert if score >= ALERT_SCORE, or impact >= HIGH_IMPACT)
-Email digest (Gmail), highest score first
+Step 2: gpt-4o compares it with events already tracked
+        -> same event or new one? any NEW fact? what changed?
+        |  (repeats of a known event are dropped)
+Step 3: gpt-4o maps the event to holdings -> which stocks, impact and direction for each
+        |
+Portfolio weighting: score = impact x (weight / equal weight), for each stock
+        |  (alert if any stock has score >= ALERT_SCORE, or impact >= HIGH_IMPACT)
+Email digest (Gmail), one card per event, highest total score first
 ```
 
-Two models because most headlines are noise. A small, cheap model screens all of them in one batched call per stock, and the stronger model only sees the few that survive. Step 2 is what stops "Reliance stake buy: what we know" from alerting you again after you already got "Reliance to acquire stake for Rs 2,000 crore", while still alerting on "Reliance raises stake buy to Rs 3,500 crore".
+Events and stocks are many-to-many. "RBI cuts repo rate by 50 bps" is stored once in `events`, and `event_stocks` has one row for each holding it affects, with its own impact and direction. An `alerts.db` from the older version is converted automatically on the first run.
+
+Two models because most headlines are noise. A small, cheap model screens all of them in batches, and the stronger model only sees the few that survive. Step 2 is what stops "Reliance stake buy: what we know" from alerting you again after you already got "Reliance to acquire stake for Rs 2,000 crore", while still alerting on "Reliance raises stake buy to Rs 3,500 crore".
+
+Each run goes back to the last run that had no failures (up to 7 days), so weekend news is picked up on Monday. If a news feed fails 3 times, the rest of the run continues and the next run covers it again.
+
+If a model call fails, only that headline is skipped and it is tried again in the next run. If the email fails, the alerts stay in `pending_alerts` and go out with the next run. In all these cases the run ends with an error, so it shows up red in GitHub Actions.
 
 ## Setup
 
@@ -68,25 +76,25 @@ On Windows, use Task Scheduler to run `python main.py` in this folder.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| MIN_IMPACT | 6 | Headlines below this impact never reach step 2 |
+| MIN_IMPACT | 6 | Headlines below this impact never reach step 2, and stocks below it are left out of the email |
 | ALERT_SCORE | 7 | Minimum weighted score to send an alert |
 | HIGH_IMPACT | 9 | Impact at or above this always alerts, even for small holdings |
 | SCREEN_MODEL | gpt-4o-mini | Screening model (step 1) |
-| EXPLAIN_MODEL | gpt-4o | Event tracking and explanation model (step 2) |
+| EXPLAIN_MODEL | gpt-4o | Event tracking and impact mapping model (steps 2 and 3) |
 
 The weighted score is impact x (weight / equal weight). With 30 holdings, equal weight is about 3.3%. So an impact-7 story on a 5% holding scores 10.5 and alerts, while an impact-7 story on a 2% holding scores 4.2 and does not. Raise `ALERT_SCORE` if you get too many emails.
 
 ## Files
 
 - `main.py` runs the pipeline
-- `news.py` loads the portfolio and fetches Google News RSS
-- `screen.py` has both model prompts, plus offline mock versions for testing
-- `store.py` keeps seen headlines, tracked events and sent alerts in `alerts.db`
+- `news.py` loads the portfolio and fetches Google News RSS. Macro topics are in `MACRO_FEEDS`
+- `screen.py` has the model prompts, plus offline mock versions for testing
+- `store.py` keeps seen headlines, tracked events, event-stock impacts and sent alerts in `alerts.db`
 - `mailer.py` builds and sends the HTML email
 
 ## Limits
 
 - Google News RSS gives headlines only, not full articles, so the models judge from the headline.
-- The first run sees a day of backlog. Each stock is capped at 25 new headlines per run, and the rest are picked up in later runs.
+- The first run sees a day of backlog. Every new headline is processed in the same run, so the first run is slower and costs more.
 - Impact scores come from the model, not from price data. They can be checked later by comparing alerts with next-day price moves.
 - Not investment advice. Alerts never say buy or sell.
