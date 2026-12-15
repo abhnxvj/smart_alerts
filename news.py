@@ -1,3 +1,4 @@
+import os
 import csv
 import json
 import time
@@ -18,7 +19,12 @@ MACRO_FEEDS = [
 ]
 
 
-def load_portfolio(path="portfolio.csv"):
+def load_portfolio(path=None):
+    # my_portfolio.csv has real holdings and is not in git, portfolio.csv is the sample
+    if path is None:
+        path = "portfolio.csv"
+        if os.path.exists("my_portfolio.csv"):
+            path = "my_portfolio.csv"
     holdings = []
     f = open(path, newline="", encoding="utf-8")
     for row in csv.DictReader(f):

@@ -43,7 +43,7 @@ Fill in `.env`:
 - `GMAIL_USER`: the Gmail account that sends the alerts
 - `GMAIL_APP_PASSWORD`: an App Password for that account (Google Account > Security > 2-Step Verification > App passwords). Your normal Gmail password will not work.
 
-Edit `portfolio.csv` with your holdings: NSE symbol, quantity and average buy price. Each stock's weight is worked out from qty x avg_price. `keywords` are the names the news uses for the company, separated by `;`. The sample file holds 30 large caps, 2-3 shares each, bought at the 23 Nov 2026 close.
+Copy `portfolio.csv` to `my_portfolio.csv` and put your holdings there. It is in `.gitignore`, so your real holdings stay out of the repo, and it is used instead of the sample when it exists. Columns: NSE symbol, quantity and average buy price. Each stock's weight is worked out from qty x avg_price. `keywords` are the names the news uses for the company, separated by `;`. The sample file holds 30 large caps, 2-3 shares each, bought at the 23 Nov 2026 close.
 
 ## Run
 
@@ -60,6 +60,7 @@ The repo has a workflow in `.github/workflows/alerts.yml` that runs every hour f
 
 1. Repo > Settings > Secrets and variables > Actions > New repository secret. Add:
    `OPENAI_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ALERT_TO`
+   To use your own holdings, also add `PORTFOLIO_CSV` with the full contents of `my_portfolio.csv`. Without it the sample portfolio is used.
 2. Actions tab > smart-alerts > Run workflow, to test it once.
 
 GitHub pauses scheduled workflows on repos with no activity for 60 days. Push a commit or re-enable it from the Actions tab when that happens.

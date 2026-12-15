@@ -25,6 +25,14 @@ jobs:
           key: alerts-db-${{ github.run_id }}
           restore-keys: alerts-db-
 
+      - name: Load private portfolio
+        env:
+          PORTFOLIO_CSV: ${{ secrets.PORTFOLIO_CSV }}
+        run: |
+          if [ -n "$PORTFOLIO_CSV" ]; then
+            printf '%s\n' "$PORTFOLIO_CSV" > my_portfolio.csv
+          fi
+
       - name: Run pipeline
         run: python main.py
         env:
